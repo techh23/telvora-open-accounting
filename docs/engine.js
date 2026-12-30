@@ -30,14 +30,49 @@ export function parseCSV(text){
     if(c==='"'){if(field)throw Error('Unexpected CSV quote');quoted=true}else field+=c
   }if(quoted)throw Error('Unclosed CSV quote');if(field||row.length||after)end();return rows
 }
-export function rowsFromMatrix(matrix,type){
+export function inspectColumns(matrix,type){
+  if(!Object.hasOwn(schemas,type))throw Error('Unknown import type');
   if(!matrix.length)throw Error('File has no header');
-  const head=matrix[0].map(x=>norm(x));if(new Set(head.filter(Boolean)).size!==head.filter(Boolean).length)throw Error('Duplicate column names');
-  const missing=schemas[type].filter(k=>!head.includes(k));if(missing.length)throw Error('Missing columns: '+missing.join(', '));
+  const headers=matrix[0].map(trim),head=headers.map(norm);
+  if(!head.some(Boolean))throw Error('File has no header');
+  if(new Set(head.filter(Boolean)).size!==head.filter(Boolean).length)throw Error('Duplicate column names');
+  return {headers,missing:schemas[type].filter(k=>!head.includes(k))};
+}
+function projectRows(matrix,type,indexes){
+  const width=matrix[0].length;
   return matrix.slice(1).filter(r=>r.some(x=>trim(x))).map((r,i)=>{
-    if(r.length>head.length&&r.slice(head.length).some(trim))throw Error('Unexpected extra column at row '+(i+2));
-    const out={};for(const k of [...schemas[type],...optional[type]])out[k]=trim(r[head.indexOf(k)]);return out
+    if(r.length>width&&r.slice(width).some(trim))throw Error('Unexpected extra column at row '+(i+2));
+    const out={};for(const k of [...schemas[type],...optional[type]])out[k]=trim(r[indexes[k]]);return out
   })
+}
+export function rowsFromMatrix(matrix,type){
+  const {headers,missing}=inspectColumns(matrix,type);
+  if(missing.length)throw Error('Missing columns: '+missing.join(', '));
+  const head=headers.map(norm);
+  return projectRows(matrix,type,Object.fromEntries([...schemas[type],...optional[type]].map(k=>[k,head.indexOf(k)])));
+}
+// A mapping is a user-confirmed target-field -> zero-based source-column index.
+// Never guess from names or values, and never let two fields use the same source.
+export function validateColumnMapping(matrix,type,mapping){
+  const {headers}=inspectColumns(matrix,type);
+  if(!mapping||typeof mapping!=='object'||Array.isArray(mapping))throw Error('Select a column for each required field');
+  const fields=[...schemas[type],...optional[type]],used=new Set(),indexes={},missing=[];
+  if(Object.keys(mapping).some(k=>!fields.includes(k)))throw Error('Unknown target column');
+  for(const k of fields){
+    const index=Object.hasOwn(mapping,k)?mapping[k]:null;
+    if(index===null||index===undefined){
+      if(schemas[type].includes(k))missing.push(k);
+      indexes[k]=-1;continue
+    }
+    if(!Number.isInteger(index)||index<0||index>=headers.length||!headers[index])throw Error('Invalid source column for '+k);
+    if(used.has(index))throw Error('Duplicate mapping: source column '+(index+1)+' was selected more than once');
+    used.add(index);indexes[k]=index
+  }
+  if(missing.length)throw Error('Missing mappings: '+missing.join(', '));
+  return indexes
+}
+export function rowsFromMappedMatrix(matrix,type,mapping){
+  return projectRows(matrix,type,validateColumnMapping(matrix,type,mapping))
 }
 export function reconcile(invoices,payments,bank=null){
   const findings=[],valid=new Map(),paid=new Map(),groups=new Map(),result=[],bankResult=[];

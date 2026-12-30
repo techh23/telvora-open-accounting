@@ -1,6 +1,6 @@
-import {schemas,optional,parseCSV,rowsFromMatrix,reconcile,csv,totals} from './engine.js';
+import {schemas,optional,parseCSV,rowsFromMatrix,inspectColumns,validateColumnMapping,rowsFromMappedMatrix,reconcile,csv,totals} from './engine.js';
 import {readXLSX} from './xlsx.js';
-const $=id=>document.getElementById(id), state={files:{invoices:null,payments:null,bank:null},names:{},result:null,tab:'invoices',page:0,busy:0,tokens:{invoices:0,payments:0,bank:0}}, PAGE=25;
+const $=id=>document.getElementById(id), state={files:{invoices:null,payments:null,bank:null},names:{},pending:{},result:null,tab:'invoices',page:0,busy:0,tokens:{invoices:0,payments:0,bank:0}}, PAGE=25;
 const example={
 invoices:`party,invoice_id,currency,net,vat_rate,vat,gross
 Cedar Retail,INV-1001,AED,1000,5,50,1050
@@ -30,18 +30,69 @@ const config={
   bank:{fields:['party','payment_id','currency','ledger','bank','difference','status'],labels:['Party','Payment','Currency','Ledger','Bank','Difference','Status'],status:'status'}
 };
 function notice(msg,error=false){$('notice').textContent=msg;$('notice').classList.toggle('error',error)}
-function updateFile(kind){const n=state.files[kind]?.length;$(kind+'Name').textContent=n===undefined?'No file selected':state.names[kind]+' · '+n.toLocaleString()+' rows';document.querySelector('[data-kind="'+kind+'"]').classList.toggle('ready',n!==undefined);$('run').disabled=!!state.busy||!state.files.invoices||!state.files.payments}
+function updateFile(kind){
+  const n=state.files[kind]?.length,pending=state.pending[kind];
+  $(kind+'Name').textContent=pending?pending.name+' · mapping required':n===undefined?'No file selected':state.names[kind]+' · '+n.toLocaleString()+' rows';
+  document.querySelector('[data-kind="'+kind+'"]').classList.toggle('ready',n!==undefined);
+  $('run').disabled=!!state.busy||Object.keys(state.pending).length>0||!state.files.invoices||!state.files.payments
+}
 function clearReport(){state.result=null;$('report').hidden=true}
+function clearMapping(kind){delete state.pending[kind];$('mapping-'+kind)?.remove()}
+function loaded(kind,name,rows){state.files[kind]=rows;state.names[kind]=name;clearMapping(kind);updateFile(kind);notice('Loaded '+name+'. Review and run reconciliation.')}
+function cell(tag,value){const el=document.createElement(tag);el.textContent=value;return el}
+function mappingPanel(kind,matrix,name,headers){
+  if(headers.length>256)throw Error('Column mapping supports up to 256 source columns; export fewer columns or use the exact template');
+  const pending={name,matrix};
+  const panel=document.createElement('section');panel.id='mapping-'+kind;panel.className='mapping-panel';panel.setAttribute('aria-labelledby','mapping-heading-'+kind);
+  const title=cell('h3','Map '+kind+' columns');title.id='mapping-heading-'+kind;
+  panel.append(title,cell('p',name+' — Select the exact source column for each required field. No financial fields are inferred. Review the sample values before applying.'));
+  const tableWrap=document.createElement('div');tableWrap.className='mapping-preview tablewrap';
+  const table=document.createElement('table');table.setAttribute('aria-label',kind+' source column preview');
+  const thead=document.createElement('thead'),headerRow=document.createElement('tr');
+  headers.forEach((h,i)=>{const th=cell('th',(i+1)+': '+(h||'(unnamed)'));th.scope='col';headerRow.append(th)});
+  thead.append(headerRow);const tbody=document.createElement('tbody');
+  for(const values of matrix.slice(1,4)){const tr=document.createElement('tr');headers.forEach((_,i)=>{const text=String(values[i]??'');tr.append(cell('td',text.length>120?text.slice(0,120)+'…':text))});tbody.append(tr)}
+  table.append(thead,tbody);tableWrap.append(table);panel.append(tableWrap);
+  const controls=document.createElement('div');controls.className='mapping-controls';
+  const fields=[...schemas[kind],...optional[kind]],selects=new Map();
+  for(const field of fields){
+    const label=cell('label',field+(optional[kind].includes(field)?' (optional)':' (required)'));
+    const select=document.createElement('select');select.id='map-'+kind+'-'+field;
+    label.htmlFor=select.id;select.append(option('',optional[kind].includes(field)?'Do not map':'Select source column'));
+    headers.forEach((h,i)=>{if(h)select.append(option(String(i),(i+1)+': '+h))});
+    label.append(select);controls.append(label);selects.set(field,select)
+  }
+  panel.append(controls);
+  const warning=cell('p','');warning.className='mapping-warning';warning.setAttribute('role','status');warning.setAttribute('aria-live','polite');
+  const actions=document.createElement('div');actions.className='mapping-actions';
+  const apply=cell('button','Apply mapping');apply.type='button';apply.className='primary';
+  const cancel=cell('button','Cancel import');cancel.type='button';cancel.className='secondary';
+  actions.append(apply,cancel);panel.append(warning,actions);
+  const mapping=()=>Object.fromEntries([...selects].map(([field,select])=>[field,select.value===''?null:Number(select.value)]));
+  const check=()=>{try{validateColumnMapping(matrix,kind,mapping());warning.textContent='Mapping ready. Apply to load records.';warning.classList.remove('error');apply.disabled=false}catch(err){warning.textContent=err.message;warning.classList.add('error');apply.disabled=true}};
+  for(const select of selects.values())select.addEventListener('change',check);
+  apply.onclick=()=>{if(state.pending[kind]!==pending)return;try{loaded(kind,name,rowsFromMappedMatrix(matrix,kind,mapping()))}catch(err){warning.textContent=err.message;warning.classList.add('error')}};
+  cancel.onclick=()=>{if(state.pending[kind]!==pending)return;clearMapping(kind);updateFile(kind);notice('Import cancelled for '+kind+'.')};
+  state.pending[kind]=pending;$('mappings').append(panel);check();updateFile(kind)
+}
 for(const kind of Object.keys(state.files))$(kind).addEventListener('change',async e=>{
-  const file=e.target.files[0];if(!file)return;const token=++state.tokens[kind];state.files[kind]=null;clearReport();state.busy++;updateFile(kind);
-  try{if(file.size>16*1024*1024)throw Error('File exceeds 16 MB');const matrix=file.name.toLowerCase().endsWith('.xlsx')?await readXLSX(await file.arrayBuffer()):file.name.toLowerCase().endsWith('.csv')?parseCSV(await file.text()):(()=>{throw Error('Only CSV and XLSX are supported')})();if(matrix.length>20001)throw Error('Maximum 20,000 records per file');const rows=rowsFromMatrix(matrix,kind);if(token!==state.tokens[kind])return;state.files[kind]=rows;state.names[kind]=file.name;notice('Loaded '+file.name+'. Review and run reconciliation.')}
+  const file=e.target.files[0];if(!file)return;const token=++state.tokens[kind],manual=$(kind+'Manual').checked;state.files[kind]=null;delete state.names[kind];clearMapping(kind);clearReport();state.busy++;updateFile(kind);
+  try{
+    if(file.size>16*1024*1024)throw Error('File exceeds 16 MB');
+    const matrix=file.name.toLowerCase().endsWith('.xlsx')?await readXLSX(await file.arrayBuffer()):file.name.toLowerCase().endsWith('.csv')?parseCSV(await file.text()):(()=>{throw Error('Only CSV and XLSX are supported')})();
+    if(matrix.length>20001)throw Error('Maximum 20,000 records per file');
+    if(token!==state.tokens[kind])return;
+    const {headers,missing}=inspectColumns(matrix,kind);
+    if(manual||missing.length){mappingPanel(kind,matrix,file.name,headers);notice('Review and confirm '+kind+' column mappings before importing.')}
+    else loaded(kind,file.name,rowsFromMatrix(matrix,kind))
+  }
   catch(err){if(token===state.tokens[kind])notice(file.name+': '+err.message,true)}
-  finally{state.busy--;updateFile(kind);e.target.value=''}
+  finally{state.busy--;updateFile(kind);if(token===state.tokens[kind])e.target.value=''}
 });
 function download(name,data){const url=URL.createObjectURL(new Blob([data],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}
 for(const a of document.querySelectorAll('[data-template]'))a.addEventListener('click',e=>{e.preventDefault();const k=a.dataset.template;download('telvora-'+k+'-template.csv',csv([], [...schemas[k],...optional[k]]))});
-$('sample').onclick=()=>{for(const k of Object.keys(example)){state.tokens[k]++;state.files[k]=rowsFromMatrix(parseCSV(example[k]),k);state.names[k]='Sample '+k+'.csv';updateFile(k)}notice('Fictional sample records loaded.');run()};
-$('reset').onclick=()=>{for(const k of Object.keys(state.files)){state.tokens[k]++;state.files[k]=null;delete state.names[k];$(k).value='';updateFile(k)}clearReport();notice('Session cleared. No records retained.')};
+$('sample').onclick=()=>{for(const k of Object.keys(example)){state.tokens[k]++;clearMapping(k);$(k).value='';$(k+'Manual').checked=false;state.files[k]=rowsFromMatrix(parseCSV(example[k]),k);state.names[k]='Sample '+k+'.csv';updateFile(k)}notice('Fictional sample records loaded.');run()};
+$('reset').onclick=()=>{for(const k of Object.keys(state.files)){state.tokens[k]++;clearMapping(k);state.files[k]=null;delete state.names[k];$(k).value='';$(k+'Manual').checked=false;updateFile(k)}clearReport();notice('Session cleared. No records retained.')};
 function option(value,label=value){const o=document.createElement('option');o.value=value;o.textContent=label;return o}
 function run(){try{state.result=reconcile(state.files.invoices,state.files.payments,state.files.bank);state.page=0;state.tab='invoices';$('search').value='';$('currency').replaceChildren();const cs=[...new Set(Object.values(state.result).flat().map(r=>r.currency).filter(Boolean))].sort();for(const c of cs)$('currency').append(option(c));if(!cs.length)$('currency').append(option('','No currency'));$('report').hidden=false;$('reportMeta').textContent=state.files.invoices.length+' invoice rows · '+state.files.payments.length+' payment rows · '+(state.files.bank===null?'Bank file not supplied':state.files.bank.length+' bank rows');showTab('invoices');notice('Reconciliation completed. Review flagged exceptions before relying on totals.');}
 catch(e){clearReport();notice('Unable to reconcile: '+e.message,true)}}

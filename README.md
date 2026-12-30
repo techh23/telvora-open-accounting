@@ -13,7 +13,7 @@ python -m http.server 8000 --bind 127.0.0.1 --directory docs
 Then open http://127.0.0.1:8000 in a modern browser. Select **Load sample data** to see fictional records. Nothing is uploaded; calculation, imports, and exports happen in your browser. Clearing the session or refreshing the page discards imported data.
 
 - Import UTF-8 CSV or XLSX values from the first worksheet (up to 16 MB and 20,000 data rows per file). Convert formulas to values first; no macros, encrypted files or old XLS formats.
-- Download input templates and reconcile exact party, invoice reference and currency.
+- Download input templates and reconcile exact party, invoice reference and currency. If your export uses different headers, the browser opens a three-row column preview. You can also select **Map columns manually** before choosing a file. Explicitly select one distinct source column per required field, optionally map `allocation_id` for payments, and choose **Apply mapping**. No data is imported until you confirm the mapping; no financial fields are guessed. A pending mapping blocks reconciliation, including for an optional bank file, until you apply it or cancel the import. Duplicate source headers and unexpected extra data remain rejected. Manual mapping accepts up to 256 source columns; the existing exact-header flow is unchanged.
 - For multiple invoices paid by one transfer, give each payment row the same payment_id and a distinct, nonempty allocation_id. Use one ledger per session.
 - Optional normalized bank CSV/XLSX: payment_id, party, currency, amount. Positive amounts only. Bank matching compares total allocated amounts against a unique bank reference, party and currency; it does not ingest arbitrary bank statement formats.
 - Filter invoice balances, exceptions and bank records by currency, status and search term. Export the visible filters as CSV.
@@ -71,6 +71,6 @@ node --test tests/web/engine.test.mjs
 
 ## Limitations and roadmap
 
-This is an early version, not a complete accounting system. Credit notes, negative payments, multi-currency conversion, arbitrary bank statement formats, multiple ledger entities and fuzzy matching are not supported. The web workspace adds explicit allocation and bank reference comparison; it does not automatically assign unknown transactions or post to ledgers. Potential future improvements: flexible column mapping, a manual allocation review editor, configurable currency rounding, and anonymized real-world test fixtures. Contributions and bug reports are welcome.
+This is an early version, not a complete accounting system. Credit notes, negative payments, multi-currency conversion, arbitrary bank statement formats, multiple ledger entities and fuzzy matching are not supported. The web workspace adds explicit allocation and bank reference comparison; it does not automatically assign unknown transactions or post to ledgers. Potential future improvements: a manual allocation review editor, configurable currency rounding, and anonymized real-world test fixtures. Contributions and bug reports are welcome.
 
 See CONTRIBUTING.md, SECURITY.md and LICENSE. No adoption or usage metrics are claimed.
