@@ -39,6 +39,31 @@ export function rowsFromMatrix(matrix,type){
     const out={};for(const k of [...schemas[type],...optional[type]])out[k]=trim(r[head.indexOf(k)]);return out
   })
 }
+// Explicit, index-based mapping: no guessing or silently reusing columns.
+export function mappedRows(matrix,type,mapping){
+  if(!matrix.length)throw Error('File has no header');
+  const fields=[...schemas[type],...optional[type]], chosen=new Set(), header=matrix[0];
+  if(header.length>256)throw Error('Maximum 256 source columns for mapping');
+  for(const k of fields){
+    const i=mapping[k];
+    if(i===undefined||i===null||i===''){
+      if(schemas[type].includes(k))throw Error('Choose a column for '+k);
+      continue;
+    }
+    if(!Number.isInteger(i)||i<0||i>=header.length||!trim(header[i]))throw Error('Invalid source column for '+k);
+    if(chosen.has(i))throw Error('Each field must use a different source column');
+    chosen.add(i);
+  }
+  const mapped=[fields];
+  for(const r of matrix.slice(1)){
+    if(!r.some(trim))continue;
+    if(r.slice(header.length).some(trim))throw Error('Data found beyond the source header');
+    const row=fields.map(k=>Number.isInteger(mapping[k])?trim(r[mapping[k]]):'');
+    if(!row.some(trim))throw Error('A nonempty source row has no mapped values; review the mapping');
+    mapped.push(row);
+  }
+  return rowsFromMatrix(mapped,type);
+}
 export function reconcile(invoices,payments,bank=null){
   const findings=[],valid=new Map(),paid=new Map(),groups=new Map(),result=[],bankResult=[];
   const flag=(code,source,r,detail)=>findings.push({code,source,party:trim(r.party),reference:trim(source==='invoice'?r.invoice_id:r.payment_id),currency:curr(r.currency),detail});
@@ -87,4 +112,11 @@ export function reconcile(invoices,payments,bank=null){
 export function csv(rows,fields){
   return [fields,...rows.map(r=>fields.map(k=>r[k]??''))].map(r=>r.map(v=>{let s=String(v);if(/^\s*[=+@-]/.test(s)&&!/^[-+]?\d+(\.\d+)?$/.test(s))s="'"+s;return '"'+s.replaceAll('"','""')+'"'}).join(',')).join('\r\n')+'\r\n'
 }
-export function totals(rows,currency){const selected=rows.filter(r=>r.currency===currency);const signed=s=>s.startsWith('-')?-cents(s.slice(1)):cents(s);return Object.fromEntries(['gross','paid','balance'].map(k=>[k,money(selected.reduce((a,r)=>a+signed(r[k]),0n))]))}
+// Computed totals can exceed the per-input max; parse the trusted formatted result.
+const signedResult=s=>{const m=/^(-?)(\d+)\.(\d{2})$/.exec(s);if(!m)throw Error('Invalid computed amount');return (m[1]?-1n:1n)*(BigInt(m[2])*100n+BigInt(m[3]))};
+export function totals(rows,currency){const selected=rows.filter(r=>r.currency===currency);return Object.fromEntries(['gross','paid','balance'].map(k=>[k,money(selected.reduce((a,r)=>a+signedResult(r[k]),0n))]))}
+export function balanceBreakdown(rows,currency){
+  let outstanding=0n,overpaid=0n;
+  for(const r of rows){if(r.currency!==currency)continue;const b=signedResult(r.balance);if(b>0n)outstanding+=b;else overpaid-=b}
+  return {outstanding:money(outstanding),overpaid:money(overpaid)};
+}

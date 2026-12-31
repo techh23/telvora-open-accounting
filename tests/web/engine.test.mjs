@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {parseCSV,rowsFromMatrix,reconcile,cents,money,csv,totals} from '../../docs/engine.js';
+import {parseCSV,rowsFromMatrix,reconcile,cents,money,csv,totals,mappedRows,balanceBreakdown} from '../../docs/engine.js';
 const inv=(x={})=>({party:'Demo',invoice_id:'I1',currency:'AED',net:'100',vat:'5',vat_rate:'5',gross:'105',...x});
 const pay=(x={})=>({party:'Demo',invoice_id:'I1',payment_id:'P1',currency:'AED',amount:'105',allocation_id:'',...x});
 const bank=(x={})=>({party:'Demo',payment_id:'P1',currency:'AED',amount:'105',...x});
@@ -38,4 +38,31 @@ test('imported CSV records reconcile with split allocations',()=>{
   assert.deepEqual(result.invoices.map(x=>x.status),['PAID','PAID']);
   assert.equal(result.bank[0].status,'MATCHED');
   assert.equal(result.findings.length,0);
+});
+
+const custom=[['Customer','Reference','Currency','Amount before VAT','Tax %','Tax amount','Invoice total'],['Demo','I1','AED','100','5','5','105']];
+const mapping={party:0,invoice_id:1,currency:2,net:3,vat_rate:4,vat:5,gross:6};
+test('explicit custom headers map into a normal invoice',()=>assert.deepEqual(mappedRows(custom,'invoices',mapping),[inv()]));
+test('mapping rejects missing required field',()=>assert.throws(()=>mappedRows(custom,'invoices',{...mapping,gross:null}),/Choose a column/));
+test('mapping rejects reused or out-of-range column',()=>{
+  assert.throws(()=>mappedRows(custom,'invoices',{...mapping,gross:3}),/different source/);
+  assert.throws(()=>mappedRows(custom,'invoices',{...mapping,gross:99}),/Invalid source/);
+});
+test('mapping rejects nonempty data beyond headers',()=>assert.throws(()=>mappedRows([custom[0],[...custom[1],'extra']],'invoices',mapping),/beyond the source header/));
+test('mapping rejects a completely unmapped nonempty row',()=>assert.throws(()=>mappedRows([['Party','ID','Currency','Amount','Notes'],['','','','','note']],'bank',{party:0,payment_id:1,currency:2,amount:3}),/no mapped values/));
+test('mapping preserves optional allocation ID or leaves it blank',()=>{
+  const mat=[['Reference','Customer','Invoice','Currency','Amount','Split'],['P1','Demo','I1','AED','105','A1']];
+  const m={payment_id:0,party:1,invoice_id:2,currency:3,amount:4};
+  assert.equal(mappedRows(mat,'payments',m)[0].allocation_id,'');
+  assert.equal(mappedRows(mat,'payments',{...m,allocation_id:5})[0].allocation_id,'A1');
+});
+test('open balances and overpayments are separate and currency isolated',()=>{
+  const rows=reconcile([inv(),inv({invoice_id:'I2'}),inv({invoice_id:'I3',currency:'USD'})],[pay({amount:'125'})]).invoices;
+  assert.deepEqual(balanceBreakdown(rows,'AED'),{outstanding:'105.00',overpaid:'20.00'});
+  assert.equal(totals(rows,'AED').balance,'85.00');
+});
+test('aggregate payment balances exceed individual input limit safely',()=>{
+  const r=reconcile([inv()],[pay({amount:'999999999999999.99'}),pay({payment_id:'P2',amount:'999999999999999.99'})]).invoices;
+  assert.equal(totals(r,'AED').paid,'1999999999999999.98');
+  assert.equal(balanceBreakdown(r,'AED').overpaid,'1999999999999894.98');
 });

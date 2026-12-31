@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0 — Safer custom spreadsheet imports
+- Explicit column mapping with validation and a three-row preview when headers are not recognized.
+- Individual file removal, separate outstanding and overpayment totals, and support for larger computed totals.
+- Keyboard-accessible report tabs, labeled file controls and improved small-screen layouts.
+- 27 JavaScript engine tests and 13 Python CLI tests. The CLI behavior is unchanged.
+
 ## 0.2.0 — Browser reconciliation workspace
 - Responsive, local-only dashboard with CSV and XLSX value imports.
 - Explicit payment allocations across multiple invoices and optional normalized bank-reference matching.

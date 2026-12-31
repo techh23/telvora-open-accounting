@@ -2,7 +2,7 @@
 
 A local-first, dependency-free Python toolkit for small businesses to reconcile invoice balances and review VAT arithmetic. It generates review reports instead of silently changing accounting records.
 
-## Browser workspace (v0.2.0)
+## Browser workspace (v0.3.0)
 
 Open the [live web workspace](https://techh23.github.io/telvora-open-accounting/), or serve the files locally with Python:
 
@@ -13,7 +13,9 @@ python -m http.server 8000 --bind 127.0.0.1 --directory docs
 Then open http://127.0.0.1:8000 in a modern browser. Select **Load sample data** to see fictional records. Nothing is uploaded; calculation, imports, and exports happen in your browser. Clearing the session or refreshing the page discards imported data.
 
 - Import UTF-8 CSV or XLSX values from the first worksheet (up to 16 MB and 20,000 data rows per file). Convert formulas to values first; no macros, encrypted files or old XLS formats.
-- Download input templates and reconcile exact party, invoice reference and currency.
+- Download input templates or explicitly map custom column headings when the required headers are missing or duplicated. Review the preview before confirming. Each source column may be used once; no financial fields are guessed. Remove an individual imported file to replace it or omit optional bank data.
+- Reconcile exact party, invoice reference and currency; the dashboard separates positive outstanding invoice balances from overpayments and shows their net separately.
+- Navigate report tabs with arrow keys, Home and End; wide tables scroll independently on mobile.
 - For multiple invoices paid by one transfer, give each payment row the same payment_id and a distinct, nonempty allocation_id. Use one ledger per session.
 - Optional normalized bank CSV/XLSX: payment_id, party, currency, amount. Positive amounts only. Bank matching compares total allocated amounts against a unique bank reference, party and currency; it does not ingest arbitrary bank statement formats.
 - Filter invoice balances, exceptions and bank records by currency, status and search term. Export the visible filters as CSV.
@@ -71,6 +73,6 @@ node --test tests/web/engine.test.mjs
 
 ## Limitations and roadmap
 
-This is an early version, not a complete accounting system. Credit notes, negative payments, multi-currency conversion, arbitrary bank statement formats, multiple ledger entities and fuzzy matching are not supported. The web workspace adds explicit allocation and bank reference comparison; it does not automatically assign unknown transactions or post to ledgers. Potential future improvements: flexible column mapping, a manual allocation review editor, configurable currency rounding, and anonymized real-world test fixtures. Contributions and bug reports are welcome.
+This is an early version, not a complete accounting system. Credit notes, negative payments, multi-currency conversion, arbitrary bank statement formats, multiple ledger entities and fuzzy matching are not supported. The web workspace adds explicit allocation and bank reference comparison; it does not automatically assign unknown transactions or post to ledgers. Potential future improvements: a manual allocation review editor, configurable currency rounding, automated browser import tests and anonymized real-world test fixtures. Contributions and bug reports are welcome.
 
 See CONTRIBUTING.md, SECURITY.md and LICENSE. No adoption or usage metrics are claimed.
