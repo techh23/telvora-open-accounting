@@ -2,7 +2,7 @@
 
 A local-first, dependency-free Python toolkit for small businesses to reconcile invoice balances and review VAT arithmetic. It generates review reports instead of silently changing accounting records.
 
-## Browser workspace (v0.3.0)
+## Browser workspace (v0.4.0)
 
 Open the [live web workspace](https://techh23.github.io/telvora-open-accounting/), or serve the files locally with Python:
 
@@ -18,6 +18,7 @@ Then open http://127.0.0.1:8000 in a modern browser. Select **Load sample data**
 - Navigate report tabs with arrow keys, Home and End; wide tables scroll independently on mobile.
 - For multiple invoices paid by one transfer, give each payment row the same payment_id and a distinct, nonempty allocation_id. Use one ledger per session.
 - Optional normalized bank CSV/XLSX: payment_id, party, currency, amount. Positive amounts only. Bank matching compares total allocated amounts against a unique bank reference, party and currency; it does not ingest arbitrary bank statement formats.
+- **Allocation review:** for unmatched normalized bank rows, search up to 12 open invoices for the same party and currency for an exact combination of full remaining balances. Unique suggestions are review-only; ambiguous combinations, overlapping bank proposals, reserved payment references and invoice/payment exceptions are held for review. A bounded search avoids excessive work. A suggested match is not proof of payment. Verify remittance advice, export a draft payment CSV, merge approved rows into the existing payment file, then rerun. Original files and balances are unchanged. No automatic partial/advance allocation.
 - Filter invoice balances, exceptions and bank records by currency, status and search term. Export the visible filters as CSV.
 - Browser and CLI are separate implementations; the Python CLI retains its original CSV-only behavior and does not support bank imports or allocation_id.
 
@@ -73,6 +74,6 @@ node --test tests/web/engine.test.mjs
 
 ## Limitations and roadmap
 
-This is an early version, not a complete accounting system. Credit notes, negative payments, multi-currency conversion, arbitrary bank statement formats, multiple ledger entities and fuzzy matching are not supported. The web workspace adds explicit allocation and bank reference comparison; it does not automatically assign unknown transactions or post to ledgers. Potential future improvements: a manual allocation review editor, configurable currency rounding, automated browser import tests and anonymized real-world test fixtures. Contributions and bug reports are welcome.
+This is an early version, not a complete accounting system. Credit notes, negative payments, multi-currency conversion, arbitrary bank statement formats, multiple ledger entities and fuzzy matching are not supported. The web workspace adds explicit allocation and bank reference comparison; it suggests full-balance combinations for unmatched bank references but never automatically assigns transactions or posts to ledgers. Potential future improvements: a manual allocation review editor, configurable currency rounding, automated browser import tests and anonymized real-world test fixtures. Contributions and bug reports are welcome.
 
 See CONTRIBUTING.md, SECURITY.md and LICENSE. No adoption or usage metrics are claimed.

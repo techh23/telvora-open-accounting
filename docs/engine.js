@@ -120,3 +120,53 @@ export function balanceBreakdown(rows,currency){
   for(const r of rows){if(r.currency!==currency)continue;const b=signedResult(r.balance);if(b>0n)outstanding+=b;else overpaid-=b}
   return {outstanding:money(outstanding),overpaid:money(overpaid)};
 }
+
+// Review-only matching: search combinations of full outstanding balances.
+// Never mutate input rows or reuse existing payment references.
+export function suggestAllocations(invoices,payments,bank,result=reconcile(invoices,payments,bank)){
+  if(bank===null)return [];
+  const partyKey=r=>key(norm(r.party),curr(r.currency));
+  const existing=new Set(payments.map(pk)), open=new Map(),blocked=new Set();
+  const unsafe=new Set(['INVALID_INVOICE','DUPLICATE_INVOICE','VAT_MISMATCH','GROSS_MISMATCH','INVALID_PAYMENT','DUPLICATE_PAYMENT','UNMATCHED_PAYMENT','OVERPAYMENT']);
+  for(const f of result.findings)if(unsafe.has(f.code))blocked.add(partyKey(f));
+  for(const r of result.invoices){
+    if(signedResult(r.balance)<=0n)continue;
+    const k=partyKey(r);if(!open.has(k))open.set(k,[]);
+    open.get(k).push(r);
+  }
+  let budget=500000;
+  const proposals=[], used=new Map();
+  for(const b of result.bank){
+    if(b.status!=='UNMATCHED_BANK')continue;
+    const row={party:b.party,payment_id:b.payment_id,currency:b.currency,amount:b.bank,status:'NO_MATCH',proposal:'',detail:'No combination of full outstanding balances matches the transfer.',allocations:[]};
+    proposals.push(row);
+    if(existing.has(pk(b))||blocked.has(partyKey(b))){
+      row.status='REVIEW_REQUIRED';row.detail='Existing payment reference or invoice/payment exceptions for this party; resolve them first.';continue;
+    }
+    const target=signedResult(b.bank);
+    const outstanding=open.get(partyKey(b))||[];
+    if(outstanding.length>12||budget<2**(outstanding.length+1)){
+      row.status='SEARCH_LIMIT';row.detail='Too many combinations or review search limit reached; allocate manually.';continue;
+    }
+    const candidates=outstanding.filter(r=>signedResult(r.balance)<=target);
+    const amounts=candidates.map(r=>signedResult(r.balance)), matches=[];
+    function search(i,sum,chosen){
+      budget--;if(matches.length>=2||sum>target)return;
+      if(sum===target){matches.push([...chosen]);return}
+      if(i===candidates.length)return;
+      chosen.push(i);search(i+1,sum+amounts[i],chosen);chosen.pop();
+      search(i+1,sum,chosen);
+    }
+    search(0,0n,[]);
+    if(matches.length>1){row.status='AMBIGUOUS';row.detail='Multiple invoice combinations match this amount; review documents.';continue}
+    if(!matches.length)continue;
+    row.status='SUGGESTED';row.detail='One exact combination of full outstanding balances; verify against remittance advice.';
+    row.allocations=matches[0].map((i,j)=>({payment_id:b.payment_id,party:b.party,invoice_id:candidates[i].invoice_id,currency:b.currency,amount:money(amounts[i]),allocation_id:'DRAFT-'+(j+1)}));
+    row.proposal=row.allocations.map(a=>a.invoice_id+' ('+a.amount+')').join('; ');
+    for(const a of row.allocations){const k=ik(a);if(!used.has(k))used.set(k,[]);used.get(k).push(row)}
+  }
+  for(const rs of used.values())if(rs.length>1)for(const row of rs){
+    row.status='CONFLICT';row.detail='Another proposed transfer uses at least one of these invoices; review together.';row.allocations=[];
+  }
+  return proposals;
+}

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0 — Review-only bank allocation suggestions
+- Exact full-balance combinations for unmatched bank transactions, including multiple invoices and previously partially paid invoices.
+- Explicit ambiguity, overlap, exceptions and search-limit statuses; never posts allocations automatically.
+- Draft CSV export for independently verified allocations and a fictional demonstration.
+- 38 JavaScript engine tests and 13 Python CLI tests. CLI behavior is unchanged.
+
 ## 0.3.0 — Safer custom spreadsheet imports
 - Explicit column mapping with validation and a three-row preview when headers are not recognized.
 - Individual file removal, separate outstanding and overpayment totals, and support for larger computed totals.

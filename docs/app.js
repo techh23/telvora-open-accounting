@@ -1,4 +1,4 @@
-import {schemas,optional,parseCSV,rowsFromMatrix,mappedRows,reconcile,csv,totals,balanceBreakdown} from './engine.js';
+import {schemas,optional,parseCSV,rowsFromMatrix,mappedRows,reconcile,csv,totals,balanceBreakdown,suggestAllocations} from './engine.js';
 import {readXLSX} from './xlsx.js';
 const $=id=>document.getElementById(id), state={files:{invoices:null,payments:null,bank:null},names:{},pending:{},result:null,tab:'invoices',page:0,busy:0,tokens:{invoices:0,payments:0,bank:0}}, PAGE=25;
 const example={
@@ -9,7 +9,9 @@ Orbit Supplies,INV-1003,AED,800,5,40,840
 Orbit Supplies,INV-1004,AED,250,5,12.50,262.50
 Blue Coast,INV-1005,AED,100,5,4,104
 Blue Coast,INV-1006,AED,150,5,7.50,157.50
-Blue Coast,INV-1006,AED,150,5,7.50,157.50`,
+Blue Coast,INV-1006,AED,150,5,7.50,157.50
+Maple Trading,INV-2001,AED,100,5,5,105
+Maple Trading,INV-2002,AED,200,5,10,210`,
 payments:`payment_id,party,invoice_id,currency,amount,allocation_id
 PAY-01,Cedar Retail,INV-1001,AED,500,A1
 PAY-01,Cedar Retail,INV-1002,AED,300,A2
@@ -22,11 +24,13 @@ PAY-01,Cedar Retail,AED,800
 PAY-02,Cedar Retail,AED,550
 PAY-03,Orbit Supplies,AED,800
 PAY-04,Orbit Supplies,AED,300
-PAY-06,Blue Coast,AED,200`
+PAY-06,Blue Coast,AED,200
+PAY-07,Maple Trading,AED,315`
 };
 const config={
   invoices:{fields:['party','invoice_id','currency','gross','paid','balance','status'],labels:['Party','Invoice','Currency','Gross','Paid','Balance','Status'],status:'status'},
   findings:{fields:['source','party','reference','currency','code','detail'],labels:['Source','Party','Reference','Currency','Exception','Details'],status:'code'},
+  suggestions:{fields:['party','payment_id','currency','amount','proposal','status','detail'],labels:['Party','Bank reference','Currency','Transfer','Proposed invoices','Review status','Reason'],status:'status'},
   bank:{fields:['party','payment_id','currency','ledger','bank','difference','status'],labels:['Party','Payment','Currency','Ledger','Bank','Difference','Status'],status:'status'}
 };
 function notice(msg,error=false){$('notice').textContent=msg;$('notice').classList.toggle('error',error)}
@@ -94,25 +98,26 @@ for(const a of document.querySelectorAll('[data-template]'))a.addEventListener('
 $('sample').onclick=()=>{for(const k of Object.keys(example)){state.tokens[k]++;closeMapping(k);state.files[k]=rowsFromMatrix(parseCSV(example[k]),k);state.names[k]='Sample '+k+'.csv';updateFile(k)}notice('Fictional sample records loaded.');run()};
 $('reset').onclick=()=>{for(const k of Object.keys(state.files))removeFile(k);clearReport();notice('Session cleared. No records retained.')};
 function option(value,label=value){const o=document.createElement('option');o.value=value;o.textContent=label;return o}
-function run(){try{state.result=reconcile(state.files.invoices,state.files.payments,state.files.bank);state.page=0;state.tab='invoices';$('search').value='';$('currency').replaceChildren();const cs=[...new Set(Object.values(state.result).flat().map(r=>r.currency).filter(Boolean))].sort();for(const c of cs)$('currency').append(option(c));if(!cs.length)$('currency').append(option('','No currency'));$('report').hidden=false;$('reportMeta').textContent=state.files.invoices.length+' invoice rows · '+state.files.payments.length+' payment rows · '+(state.files.bank===null?'Bank file not supplied':state.files.bank.length+' bank rows');showTab('invoices');notice('Reconciliation completed. Review flagged exceptions before relying on totals.');}
+function run(){try{state.result=reconcile(state.files.invoices,state.files.payments,state.files.bank);state.result.suggestions=suggestAllocations(state.files.invoices,state.files.payments,state.files.bank,state.result);state.page=0;state.tab='invoices';$('search').value='';$('currency').replaceChildren();const cs=[...new Set(Object.values(state.result).flat().map(r=>r.currency).filter(Boolean))].sort();for(const c of cs)$('currency').append(option(c));if(!cs.length)$('currency').append(option('','No currency'));$('report').hidden=false;$('reportMeta').textContent=state.files.invoices.length+' invoice rows · '+state.files.payments.length+' payment rows · '+(state.files.bank===null?'Bank file not supplied':state.files.bank.length+' bank rows');showTab('invoices');notice('Reconciliation completed. Review flagged exceptions before relying on totals.');}
 catch(e){clearReport();notice('Unable to reconcile: '+e.message,true)}}
 $('run').onclick=run;
 function showTab(tab){state.tab=tab;state.page=0;$('search').value='';for(const button of document.querySelectorAll('[data-tab]')){const active=button.dataset.tab===tab;button.setAttribute('aria-selected',String(active));button.tabIndex=active?0:-1}$('report-panel').setAttribute('aria-labelledby','tab-'+tab);renderStatus();render()}
 function selectedRows(tab=state.tab){const c=$('currency').value;return state.result[tab].filter(r=>!c||r.currency===c||r.currency==='')}
 function renderStatus(){const select=$('status');select.replaceChildren(option('','All statuses'));const k=config[state.tab].status;for(const s of [...new Set(selectedRows().map(r=>r[k]))].sort())select.append(option(s))}
-function filtered(){const s=$('status').value,q=$('search').value.trim().toLowerCase(),k=config[state.tab].status;return selectedRows().filter(r=>(!s||r[k]===s)&&(!q||Object.values(r).some(v=>String(v).toLowerCase().includes(q))))}
-const nums=new Set(['gross','paid','balance','ledger','bank','difference']);
+function filtered(){const s=$('status').value,q=$('search').value.trim().toLowerCase(),k=config[state.tab].status;return selectedRows().filter(r=>(!s||r[k]===s)&&(!q||config[state.tab].fields.some(field=>String(r[field]??'').toLowerCase().includes(q))))}
+const nums=new Set(['gross','paid','balance','ledger','bank','difference','amount']);
 const human=x=>String(x).replaceAll('_',' ');
-function statusPill(v){const e=document.createElement('span');e.className='pill '+(['PAID','MATCHED'].includes(v)?'good':['PARTIAL','UNPAID','MISSING_BANK','UNMATCHED_BANK'].includes(v)?'warn':'bad');e.textContent=human(v);return e}
+function statusPill(v){const e=document.createElement('span');e.className='pill '+(['PAID','MATCHED'].includes(v)?'good':['PARTIAL','UNPAID','MISSING_BANK','UNMATCHED_BANK','SUGGESTED','REVIEW_REQUIRED','AMBIGUOUS','CONFLICT','SEARCH_LIMIT','NO_MATCH'].includes(v)?'warn':'bad');e.textContent=human(v);return e}
 function stat(label,value,sub,warning=false){const d=document.createElement('div');d.className='stat'+(warning?' warning':'');const p=document.createElement('p');p.textContent=label;const strong=document.createElement('strong');strong.textContent=value;const span=document.createElement('span');span.textContent=sub;d.append(p,strong,span);return d}
 function render(){
   const c=$('currency').value, inv=selectedRows('invoices'),find=selectedRows('findings'),bank=selectedRows('bank'),t=totals(inv,c),b=balanceBreakdown(inv,c);
   $('stats').replaceChildren(stat('Invoice value',c+' '+t.gross,inv.length+' valid invoices'),stat('Allocated payments',c+' '+t.paid,'Matched invoice references'),stat('Outstanding invoices',c+' '+b.outstanding,'Positive balances before credits'),stat('Overpayments',c+' '+b.overpaid,'Excess allocated payments'),stat('Net outstanding',c+' '+t.balance,'Outstanding less overpayments'),stat('Review exceptions',String(find.length),'Includes bank and invoice findings',!!find.length));
-  $('invoiceCount').textContent=inv.length;$('findingCount').textContent=find.length;$('bankCount').textContent=bank.length;
+  $('invoiceCount').textContent=inv.length;$('findingCount').textContent=find.length;$('bankCount').textContent=bank.length;$('suggestionCount').textContent=selectedRows('suggestions').length;
+  $('suggestionHelp').hidden=state.tab!=='suggestions';$('draft').disabled=!filtered().some(r=>r.status==='SUGGESTED');
   const cfg=config[state.tab], rows=filtered(), pages=Math.max(1,Math.ceil(rows.length/PAGE));state.page=Math.min(state.page,pages-1);
   const tr=document.createElement('tr');for(let i=0;i<cfg.fields.length;i++){const th=document.createElement('th');th.scope='col';th.textContent=cfg.labels[i];if(nums.has(cfg.fields[i]))th.className='num';tr.append(th)}$('thead').replaceChildren(tr);
   const body=$('tbody');body.replaceChildren();for(const r of rows.slice(state.page*PAGE,(state.page+1)*PAGE)){const tr=document.createElement('tr');for(const k of cfg.fields){const td=document.createElement('td');const v=r[k];if(k==='status'||k==='code')td.append(statusPill(v));else td.textContent=v===''?'—':v;if(nums.has(k))td.className='num';tr.append(td)}body.append(tr)}
-  if(!rows.length){const tr=document.createElement('tr'),td=document.createElement('td');td.className='empty';td.colSpan=cfg.fields.length;td.textContent=state.tab==='bank'&&state.files.bank===null?'Import bank transactions to review bank matching.':'No records match the current filters.';tr.append(td);body.append(tr)}
+  if(!rows.length){const tr=document.createElement('tr'),td=document.createElement('td');td.className='empty';td.colSpan=cfg.fields.length;td.textContent=['bank','suggestions'].includes(state.tab)&&state.files.bank===null?'Import bank transactions to review bank matching.':'No records match the current filters.';tr.append(td);body.append(tr)}
   $('resultCount').textContent=rows.length+' records';$('pageInfo').textContent='Page '+(state.page+1)+' of '+pages;$('prev').disabled=state.page===0;$('next').disabled=state.page+1>=pages;
 }
 const tabs=[...document.querySelectorAll('[data-tab]')];
@@ -121,3 +126,5 @@ $('currency').onchange=()=>{state.page=0;renderStatus();render()};
 $('status').onchange=$('search').oninput=()=>{state.page=0;render()};
 $('prev').onclick=()=>{state.page--;render()};$('next').onclick=()=>{state.page++;render()};
 $('export').onclick=()=>download('telvora-'+state.tab+'-'+($('currency').value||'all')+'.csv',csv(filtered(),config[state.tab].fields))
+
+$('draft').onclick=()=>{if(state.tab!=='suggestions')return;const rows=filtered().filter(r=>r.status==='SUGGESTED').flatMap(r=>r.allocations);if(rows.length)download('telvora-DRAFT-review-allocations.csv',csv(rows,[...schemas.payments,...optional.payments]))};

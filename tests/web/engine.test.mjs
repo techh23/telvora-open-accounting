@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {parseCSV,rowsFromMatrix,reconcile,cents,money,csv,totals,mappedRows,balanceBreakdown} from '../../docs/engine.js';
+import {parseCSV,rowsFromMatrix,reconcile,cents,money,csv,totals,mappedRows,balanceBreakdown,suggestAllocations} from '../../docs/engine.js';
 const inv=(x={})=>({party:'Demo',invoice_id:'I1',currency:'AED',net:'100',vat:'5',vat_rate:'5',gross:'105',...x});
 const pay=(x={})=>({party:'Demo',invoice_id:'I1',payment_id:'P1',currency:'AED',amount:'105',allocation_id:'',...x});
 const bank=(x={})=>({party:'Demo',payment_id:'P1',currency:'AED',amount:'105',...x});
@@ -66,3 +66,54 @@ test('aggregate payment balances exceed individual input limit safely',()=>{
   assert.equal(totals(r,'AED').paid,'1999999999999999.98');
   assert.equal(balanceBreakdown(r,'AED').overpaid,'1999999999999894.98');
 });
+
+test('suggests one full invoice without mutating ledger',()=>{
+  const i=[inv()],p=[],b=[bank()];
+  const original=reconcile(i,p,b), s=suggestAllocations(i,p,b,original);
+  assert.equal(s[0].status,'SUGGESTED');
+  assert.equal(s[0].allocations[0].invoice_id,'I1');
+  assert.equal(original.invoices[0].paid,'0.00');
+  assert.equal(p.length,0);
+});
+test('suggests one-to-many exact full balances and draft can be reconciled after review',()=>{
+  const i=[inv(),inv({invoice_id:'I2',net:'50',vat:'2.50',gross:'52.50'})],b=[bank({amount:'157.50'})];
+  const s=suggestAllocations(i,[],b);
+  assert.equal(s[0].status,'SUGGESTED');
+  assert.deepEqual(s[0].allocations.map(x=>x.amount),['105.00','52.50']);
+  const r=reconcile(i,s[0].allocations,b);
+  assert.equal(r.bank[0].status,'MATCHED');
+  assert.deepEqual(r.invoices.map(x=>x.status),['PAID','PAID']);
+});
+test('uses remaining balance after partial payment',()=>{
+  const s=suggestAllocations([inv()],[pay({amount:'50'})],[bank({payment_id:'P2',amount:'55'})]);
+  assert.equal(s[0].allocations[0].amount,'55.00');
+});
+test('refuses multiple possible invoice combinations',()=>{
+  const s=suggestAllocations([inv(),inv({invoice_id:'I2'})],[],[bank()]);
+  assert.equal(s[0].status,'AMBIGUOUS');assert.deepEqual(s[0].allocations,[]);
+});
+test('refuses single-vs-combination ambiguity',()=>{
+  const i=[inv(),inv({invoice_id:'I2',net:'40',vat:'2',gross:'42'}),inv({invoice_id:'I3',net:'60',vat:'3',gross:'63'})];
+  assert.equal(suggestAllocations(i,[],[bank()])[0].status,'AMBIGUOUS');
+});
+test('conflicting bank transfers are both withheld from draft export',()=>{
+  const s=suggestAllocations([inv()],[],[bank(),bank({payment_id:'P2'})]);
+  assert.deepEqual(s.map(x=>x.status),['CONFLICT','CONFLICT']);assert.ok(s.every(x=>x.allocations.length===0));
+});
+test('isolates currency and party and does not guess partial or advance payments',()=>{
+  for(const b of [bank({party:'Other'}),bank({currency:'USD'}),bank({amount:'50'}),bank({amount:'110'})])
+    assert.equal(suggestAllocations([inv()],[],[b])[0].status,'NO_MATCH');
+});
+test('duplicate bank records and matched bank rows are not suggested',()=>{
+  assert.deepEqual(suggestAllocations([inv()],[],[bank(),bank()]),[]);
+  assert.deepEqual(suggestAllocations([inv()],[pay()],[bank()]),[]);
+});
+test('invalid payment reference is reserved and party exceptions prevent speculation',()=>{
+  assert.equal(suggestAllocations([inv()],[pay({amount:'bad'})],[bank()])[0].status,'REVIEW_REQUIRED');
+  assert.equal(suggestAllocations([inv({vat:'4'})],[],[bank()])[0].status,'REVIEW_REQUIRED');
+});
+test('large groups use bounded review rather than guessing',()=>{
+  const i=Array.from({length:13},(_,n)=>inv({invoice_id:'I'+n}));
+  assert.equal(suggestAllocations(i,[],[bank()])[0].status,'SEARCH_LIMIT');
+});
+test('no bank file yields no suggestions',()=>assert.deepEqual(suggestAllocations([inv()],[],null),[]));
