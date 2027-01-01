@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {parseCSV,rowsFromMatrix,reconcile,cents,money,csv,totals,mappedRows,balanceBreakdown,suggestAllocations} from '../../docs/engine.js';
+import {parseCSV,rowsFromMatrix,reconcile,cents,money,csv,totals,mappedRows,balanceBreakdown,suggestAllocations,manualTransfers,manualTargets,manualDraft} from '../../docs/engine.js';
 const inv=(x={})=>({party:'Demo',invoice_id:'I1',currency:'AED',net:'100',vat:'5',vat_rate:'5',gross:'105',...x});
 const pay=(x={})=>({party:'Demo',invoice_id:'I1',payment_id:'P1',currency:'AED',amount:'105',allocation_id:'',...x});
 const bank=(x={})=>({party:'Demo',payment_id:'P1',currency:'AED',amount:'105',...x});
@@ -117,3 +117,72 @@ test('large groups use bounded review rather than guessing',()=>{
   assert.equal(suggestAllocations(i,[],[bank()])[0].status,'SEARCH_LIMIT');
 });
 test('no bank file yields no suggestions',()=>assert.deepEqual(suggestAllocations([inv()],[],null),[]));
+
+const line=(amount='50',invoice_id='I1')=>({type:'INVOICE',amount,invoice_id});
+const advanceLine=amount=>({type:'ADVANCE',amount,invoice_id:''});
+test('manual draft can split a transfer between an invoice and explicit advance; reimport reconciles bank',()=>{
+  const i=[inv()],p=[],b=[bank({amount:'150'})],r=reconcile(i,p,b);
+  const d=manualDraft(r,p,b[0],[line('105'),advanceLine('45')]);
+  assert.equal(d.ready,true);assert.equal(d.remaining,'0.00');
+  assert.equal(r.invoices[0].paid,'0.00');
+  const merged=reconcile(i,d.rows,b);
+  assert.equal(merged.invoices[0].status,'PAID');
+  assert.equal(merged.bank[0].status,'MATCHED');
+  assert.equal(merged.advances[0].amount,'45.00');
+  assert.equal(merged.findings.length,0);
+});
+test('partial draft is not export ready, fully allocated invoice partial payment is ready',()=>{
+  const b=[bank({amount:'80'})],r=reconcile([inv()],[],b);
+  assert.deepEqual(manualDraft(r,[],b[0],[line('50')]).remaining,'30.00');
+  assert.equal(manualDraft(r,[],b[0],[line('50')]).ready,false);
+  const d=manualDraft(r,[],b[0],[line('80')]);
+  assert.equal(d.ready,true);
+  assert.equal(reconcile([inv()],d.rows,b).invoices[0].balance,'25.00');
+});
+test('advance-only transfer is reported separately without invoice payment',()=>{
+  const b=[bank({amount:'40'})],r=reconcile([inv()],[],b);
+  const d=manualDraft(r,[],b[0],[advanceLine('40')]);
+  const merged=reconcile([inv()],d.rows,b);
+  assert.equal(merged.invoices[0].status,'UNPAID');
+  assert.equal(merged.advances[0].status,'UNALLOCATED_ADVANCE');
+  assert.equal(merged.bank[0].status,'MATCHED');
+});
+test('manual draft refuses overpayment, too much bank amount, duplicate invoices or repeated advances',()=>{
+  const b=bank({amount:'100'}),r=reconcile([inv()],[],[b]);
+  assert.throws(()=>manualDraft(r,[],b,[line('106')]),/outstanding/);
+  assert.throws(()=>manualDraft(r,[],b,[line('101')]),/exceed bank/);
+  assert.throws(()=>manualDraft(r,[],b,[line('40'),line('60')]),/once/);
+  assert.throws(()=>manualDraft(r,[],b,[advanceLine('40'),advanceLine('60')]),/one advance/);
+  assert.throws(()=>manualDraft(r,[],b,[line('0')]),/positive/);
+});
+test('manual targets are restricted by outstanding balance, party and currency',()=>{
+  const i=[inv(),inv({invoice_id:'I2',currency:'USD'}),inv({invoice_id:'I3',party:'Other'})];
+  const r=reconcile(i,[],[bank()]);
+  assert.deepEqual(manualTargets(r,bank()).map(x=>x.invoice_id),['I1']);
+  assert.throws(()=>manualDraft(r,[],bank(),[line('50','I2')]),/outstanding/);
+});
+test('manual eligibility blocks invalid or already reserved references',()=>{
+  assert.equal(manualTransfers(reconcile([inv()],[pay()],[bank()]),[pay()]).length,0);
+  const p=[pay({amount:'bad'})],r=reconcile([inv()],p,[bank()]);
+  assert.throws(()=>manualDraft(r,p,bank(),[advanceLine('105')]),/not eligible/);
+});
+test('invalid advance or allocation type excludes an entire group',()=>{
+  for(const bad of [pay({allocation_type:'ADVANCE'}),pay({allocation_type:'OTHER'})]){
+    const r=reconcile([inv()],[bad],[bank()]);
+    assert.equal(r.advances.length,0);assert.equal(r.invoices[0].paid,'0.00');
+    assert.equal(r.findings[0].code,'INVALID_PAYMENT');
+  }
+});
+test('advance CSV reimport preserves type while old payments default to invoice',()=>{
+  const paymentRows=rowsFromMatrix(parseCSV('payment_id,party,invoice_id,currency,amount,allocation_type\nP1,Demo,,AED,50,ADVANCE'), 'payments');
+  const r=reconcile([inv()],paymentRows,[bank({amount:'50'})]);
+  assert.equal(r.advances[0].amount,'50.00');
+  assert.equal(r.invoices[0].status,'UNPAID');
+});
+test('manual draft permits invoice remainders after previous partial payments',()=>{
+  const p=[pay({amount:'30'})],b=bank({payment_id:'P2',amount:'100'});
+  const r=reconcile([inv()],p,[bank({amount:'30'}),b]);
+  const d=manualDraft(r,p,b,[line('75'),advanceLine('25')]);
+  assert.equal(d.ready,true);
+  assert.equal(reconcile([inv()],[...p,...d.rows],[bank({amount:'30'}),b]).invoices[0].status,'PAID');
+});

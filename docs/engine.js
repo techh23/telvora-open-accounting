@@ -4,7 +4,7 @@ export const schemas = {
   payments:['payment_id','party','invoice_id','currency','amount'],
   bank:['payment_id','party','currency','amount']
 };
-export const optional = {invoices:[], payments:['allocation_id'],bank:[]};
+export const optional = {invoices:[], payments:['allocation_id','allocation_type'],bank:[]};
 const trim = x => String(x ?? '').trim();
 const norm = x => trim(x).toLowerCase();
 const curr = x => trim(x).toUpperCase();
@@ -65,7 +65,7 @@ export function mappedRows(matrix,type,mapping){
   return rowsFromMatrix(mapped,type);
 }
 export function reconcile(invoices,payments,bank=null){
-  const findings=[],valid=new Map(),paid=new Map(),groups=new Map(),result=[],bankResult=[];
+  const findings=[],valid=new Map(),paid=new Map(),groups=new Map(),result=[],bankResult=[],advances=[];
   const flag=(code,source,r,detail)=>findings.push({code,source,party:trim(r.party),reference:trim(source==='invoice'?r.invoice_id:r.payment_id),currency:curr(r.currency),detail});
   const counts=counter(invoices,ik), allocations=counter(payments,ak), groupRows=new Map();
   for(const r of invoices){
@@ -85,10 +85,10 @@ export function reconcile(invoices,payments,bank=null){
     }
     if(rs.some(r=>!validId(r)||!trim(r.payment_id))){for(const r of rs)flag('INVALID_PAYMENT','payment',r,'Missing party, payment ID or 3-letter currency');continue}
     let total=0n;const parts=[];
-    try{for(const r of rs){const a=cents(r.amount);if(a<=0n)throw Error('Payment must be positive');total+=a;parts.push([r,a])}}
+    try{for(const r of rs){const a=cents(r.amount);if(a<=0n)throw Error('Payment must be positive');const type=trim(r.allocation_type).toUpperCase()||'INVOICE';if(!['INVOICE','ADVANCE'].includes(type))throw Error('Allocation type must be INVOICE or ADVANCE');if(type==='ADVANCE'&&trim(r.invoice_id))throw Error('Advance must have a blank invoice reference');total+=a;parts.push([r,a,type])}}
     catch(e){for(const r of rs)flag('INVALID_PAYMENT','payment',r,e.message+'; group excluded');continue}
     groups.set(k,{r:rs[0],total});
-    for(const [r,a] of parts){const i=ik(r);if(!valid.has(i)){flag('UNMATCHED_PAYMENT','payment',r,'No unique valid invoice for exact party, reference and currency');continue}paid.set(i,(paid.get(i)||0n)+a)}
+    for(const [r,a,type] of parts){if(type==='ADVANCE'){advances.push({party:r.party,payment_id:r.payment_id,currency:curr(r.currency),allocation_id:trim(r.allocation_id),amount:money(a),status:'UNALLOCATED_ADVANCE'});continue}const i=ik(r);if(!valid.has(i)){flag('UNMATCHED_PAYMENT','payment',r,'No unique valid invoice for exact party, reference and currency');continue}paid.set(i,(paid.get(i)||0n)+a)}
   }
   for(const [k,{r,gross}] of valid){const amount=paid.get(k)||0n,balance=gross-amount,status=balance<0n?'OVERPAID':balance===0n?'PAID':amount===0n?'UNPAID':'PARTIAL';
     result.push({party:r.party,invoice_id:r.invoice_id,currency:curr(r.currency),gross:money(gross),paid:money(amount),balance:money(balance),status});
@@ -107,7 +107,7 @@ export function reconcile(invoices,payments,bank=null){
     }
     for(const [k,b] of records){if(seen.has(k))continue;bankResult.push({party:b.r.party,payment_id:b.r.payment_id,currency:curr(b.r.currency),ledger:'',bank:money(b.a),difference:'',status:'UNMATCHED_BANK'});flag('UNMATCHED_BANK','bank',b.r,'No valid payment group for bank reference')}
   }
-  return {invoices:result,findings,bank:bankResult};
+  return {invoices:result,findings,bank:bankResult,advances};
 }
 export function csv(rows,fields){
   return [fields,...rows.map(r=>fields.map(k=>r[k]??''))].map(r=>r.map(v=>{let s=String(v);if(/^\s*[=+@-]/.test(s)&&!/^[-+]?\d+(\.\d+)?$/.test(s))s="'"+s;return '"'+s.replaceAll('"','""')+'"'}).join(',')).join('\r\n')+'\r\n'
@@ -123,12 +123,13 @@ export function balanceBreakdown(rows,currency){
 
 // Review-only matching: search combinations of full outstanding balances.
 // Never mutate input rows or reuse existing payment references.
+const partyCurrency=r=>key(norm(r.party),curr(r.currency));
+const unsafeFinding=new Set(['INVALID_INVOICE','DUPLICATE_INVOICE','VAT_MISMATCH','GROSS_MISMATCH','INVALID_PAYMENT','DUPLICATE_PAYMENT','UNMATCHED_PAYMENT','OVERPAYMENT']);
 export function suggestAllocations(invoices,payments,bank,result=reconcile(invoices,payments,bank)){
   if(bank===null)return [];
-  const partyKey=r=>key(norm(r.party),curr(r.currency));
+  const partyKey=partyCurrency;
   const existing=new Set(payments.map(pk)), open=new Map(),blocked=new Set();
-  const unsafe=new Set(['INVALID_INVOICE','DUPLICATE_INVOICE','VAT_MISMATCH','GROSS_MISMATCH','INVALID_PAYMENT','DUPLICATE_PAYMENT','UNMATCHED_PAYMENT','OVERPAYMENT']);
-  for(const f of result.findings)if(unsafe.has(f.code))blocked.add(partyKey(f));
+  for(const f of result.findings)if(unsafeFinding.has(f.code))blocked.add(partyKey(f));
   for(const r of result.invoices){
     if(signedResult(r.balance)<=0n)continue;
     const k=partyKey(r);if(!open.has(k))open.set(k,[]);
@@ -161,7 +162,7 @@ export function suggestAllocations(invoices,payments,bank,result=reconcile(invoi
     if(matches.length>1){row.status='AMBIGUOUS';row.detail='Multiple invoice combinations match this amount; review documents.';continue}
     if(!matches.length)continue;
     row.status='SUGGESTED';row.detail='One exact combination of full outstanding balances; verify against remittance advice.';
-    row.allocations=matches[0].map((i,j)=>({payment_id:b.payment_id,party:b.party,invoice_id:candidates[i].invoice_id,currency:b.currency,amount:money(amounts[i]),allocation_id:'DRAFT-'+(j+1)}));
+    row.allocations=matches[0].map((i,j)=>({payment_id:b.payment_id,party:b.party,invoice_id:candidates[i].invoice_id,currency:b.currency,amount:money(amounts[i]),allocation_id:'DRAFT-'+(j+1),allocation_type:'INVOICE'}));
     row.proposal=row.allocations.map(a=>a.invoice_id+' ('+a.amount+')').join('; ');
     for(const a of row.allocations){const k=ik(a);if(!used.has(k))used.set(k,[]);used.get(k).push(row)}
   }
@@ -169,4 +170,42 @@ export function suggestAllocations(invoices,payments,bank,result=reconcile(invoi
     row.status='CONFLICT';row.detail='Another proposed transfer uses at least one of these invoices; review together.';row.allocations=[];
   }
   return proposals;
+}
+
+// Only a unique, unused normalized bank reference can be drafted.
+export function manualTransfers(result,payments){
+  const reserved=new Set(payments.map(pk));
+  const blocked=new Set(result.findings.filter(f=>unsafeFinding.has(f.code)).map(partyCurrency));
+  return result.bank.filter(b=>b.status==='UNMATCHED_BANK'&&!reserved.has(pk(b))&&!blocked.has(partyCurrency(b)));
+}
+export function manualTargets(result,transfer){
+  return result.invoices.filter(r=>partyCurrency(r)===partyCurrency(transfer)&&signedResult(r.balance)>0n);
+}
+// Validate all user-entered rows. An advance is an explicitly classified
+// unallocated amount, not a payment toward a guessed invoice.
+export function manualDraft(result,payments,transfer,lines){
+  const b=manualTransfers(result,payments).find(x=>pk(x)===pk(transfer));
+  if(!b)throw Error('Bank reference is not eligible for manual allocation');
+  if(lines.length>20000)throw Error('Too many allocation rows');
+  const targets=new Map(manualTargets(result,b).map(x=>[norm(x.invoice_id),x]));
+  const used=new Set();let total=0n,advance=false;
+  const rows=lines.map((line,i)=>{
+    const amount=cents(line.amount);if(amount<=0n)throw Error('Allocation amount must be positive');
+    const type=line.type;let invoice='';
+    if(type==='ADVANCE'){
+      if(advance||trim(line.invoice_id))throw Error('Use one advance row with no invoice reference');
+      advance=true;
+    }else if(type==='INVOICE'){
+      const k=norm(line.invoice_id),target=targets.get(k);
+      if(!target)throw Error('Select an outstanding invoice for this party and currency');
+      if(used.has(k))throw Error('An invoice can only appear once in a draft');
+      if(amount>signedResult(target.balance))throw Error('Allocation exceeds outstanding invoice balance');
+      used.add(k);invoice=target.invoice_id;
+    }else throw Error('Invalid allocation type');
+    total+=amount;
+    return {payment_id:b.payment_id,party:b.party,invoice_id:invoice,currency:b.currency,amount:money(amount),allocation_id:'DRAFT-'+(i+1),allocation_type:type};
+  });
+  const remaining=signedResult(b.bank)-total;
+  if(remaining<0n)throw Error('Allocations exceed bank transfer amount');
+  return {rows,allocated:money(total),remaining:money(remaining),ready:remaining===0n&&rows.length>0};
 }

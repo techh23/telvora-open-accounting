@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.0 — Manual allocation and unallocated advances
+- Manual editor for eligible unmatched bank transfers: split across invoices, pay partial balances and explicitly classify the remainder as an advance.
+- Draft CSV export only when the full transfer is accounted for; no posting or mutation of source records.
+- Separate advances report; explicit advance rows reconcile to bank totals without reducing invoice balances.
+- 47 JavaScript engine tests and 13 Python CLI tests. CLI behavior is unchanged.
+
 ## 0.4.0 — Review-only bank allocation suggestions
 - Exact full-balance combinations for unmatched bank transactions, including multiple invoices and previously partially paid invoices.
 - Explicit ambiguity, overlap, exceptions and search-limit statuses; never posts allocations automatically.
